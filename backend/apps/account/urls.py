@@ -6,6 +6,7 @@ from backend.apps.account.views import (
     AccountActivateView,
     GoogleAuthView,
     GoogleCallbackView,
+    McpSubscriberView,
     PasswordResetConfirmView,
     PasswordResetView,
 )
@@ -40,5 +41,10 @@ urlpatterns = [
         "account/google/callback/",
         GoogleCallbackView.as_view(),
         name="google_callback",
+    ),
+    path(
+        "account/mcp-subscriber/",
+        McpSubscriberView.as_view(),
+        name="mcp_subscriber",
     ),
 ]

@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import hmac
 import secrets
 from json import loads
 from typing import Any
@@ -9,7 +10,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.views import PasswordResetConfirmView, PasswordResetView
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.mail import EmailMultiAlternatives
-from django.http import HttpResponseRedirect, JsonResponse
+from django.db.models import Q
+from django.http import HttpRequest, HttpResponseRedirect, JsonResponse
 from django.template.loader import render_to_string
 from django.urls import reverse_lazy as r
 from django.utils.decorators import method_decorator
@@ -348,3 +350,46 @@ class GoogleCallbackView(View):
         except Exception as e:
             logger.error(f"Erro ao criar/atualizar conta: {e}")
             return None
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class McpSubscriberView(View):
+    """Tell the Base dos Dados MCP server whether an email belongs to a subscriber.
+
+    The MCP server signs users in with Google, so it only knows their Google email.
+    It's matched, case-insensitively, against each account's email and GCP email. A
+    subscriber has an active (or trialing) BD Pro subscription, as owner or member,
+    or chatbot access.
+
+    `POST /account/mcp-subscriber/` with header `X-API-Key: <MCP_API_KEY>` and
+    body `{"email": "..."}` returns `{"is_subscriber": bool}`. An email no account
+    has is not a subscriber.
+    """
+
+    def post(self, request: HttpRequest) -> JsonResponse:
+        api_key = request.headers.get("X-API-Key", "")
+
+        if not settings.MCP_API_KEY or not hmac.compare_digest(
+            api_key.encode(), settings.MCP_API_KEY.encode()
+        ):
+            return JsonResponse({"error": "Unauthorized"}, status=401)
+
+        try:
+            email = loads(request.body)["email"]
+        except (ValueError, TypeError, KeyError):
+            return JsonResponse({"error": "Expected a JSON body with an email"}, status=400)
+
+        if not isinstance(email, str) or not email.strip():
+            return JsonResponse({"error": "Expected a JSON body with an email"}, status=400)
+
+        email = email.strip()
+
+        accounts = get_user_model().objects.filter(
+            Q(email__iexact=email) | Q(gcp_email__iexact=email)
+        )
+
+        is_subscriber = any(
+            account.has_chatbot_access or account.is_subscriber for account in accounts
+        )
+
+        return JsonResponse({"is_subscriber": is_subscriber})

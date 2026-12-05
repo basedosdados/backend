@@ -347,6 +347,9 @@ RECAPTCHA_SECRET_KEY = getenv("RECAPTCHA_SECRET_KEY")
 PREFECT3_API_URL = getenv("PREFECT3_API_URL", "https://prefect3.basedosdados.org/api")
 PREFECT3_API_KEY = getenv("PREFECT3_API_KEY")
 
+# MCP server: shared secret it sends in the X-API-Key header to check subscriptions
+MCP_API_KEY = getenv("MCP_API_KEY")
+
 # Google OAuth
 GOOGLE_OAUTH_CLIENT_ID = getenv("GOOGLE_OAUTH_CLIENT_ID")
 GOOGLE_OAUTH_CLIENT_SECRET = getenv("GOOGLE_OAUTH_CLIENT_SECRET")

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-from unittest.mock import MagicMock, patch
+import json
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from django.test.client import Client
@@ -120,3 +121,75 @@ def test_create_user_without_username():
     )
     assert account.email == "no.username@email.com"
     assert account.phone is None
+
+
+MCP_API_KEY = "test-mcp-api-key"
+
+
+@pytest.fixture
+def mcp_subscriber(client: Client, settings):
+    """POST an email to the MCP subscriber endpoint, with the right API key by default."""
+    settings.MCP_API_KEY = MCP_API_KEY
+
+    def post(body, api_key=MCP_API_KEY):
+        return client.post(
+            reverse("mcp_subscriber"),
+            data=body if isinstance(body, str) else json.dumps(body),
+            content_type="application/json",
+            headers={} if api_key is None else {"X-API-Key": api_key},
+        )
+
+    with patch("backend.apps.account.signals.EmailMultiAlternatives"):
+        yield post
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("api_key", [None, "wrong-key"], ids=["missing", "wrong"])
+def test_mcp_subscriber_requires_the_api_key(mcp_subscriber, api_key):
+    response = mcp_subscriber({"email": "user@example.com"}, api_key=api_key)
+    assert response.status_code == 401
+
+
+@pytest.mark.django_db
+def test_mcp_subscriber_refuses_everyone_when_no_api_key_is_configured(mcp_subscriber, settings):
+    settings.MCP_API_KEY = None
+    response = mcp_subscriber({"email": "user@example.com"}, api_key="")
+    assert response.status_code == 401
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("body", ["not json", {}, {"email": ""}, {"email": 1}])
+def test_mcp_subscriber_requires_an_email(mcp_subscriber, body):
+    assert mcp_subscriber(body).status_code == 400
+
+
+@pytest.mark.django_db
+def test_mcp_subscriber_matches_chatbot_access_by_gcp_email(mcp_subscriber):
+    Account.objects.create(
+        email="user@example.com", gcp_email="User.Data@example.org", has_chatbot_access=True
+    )
+
+    response = mcp_subscriber({"email": "user.data@EXAMPLE.org"})
+
+    assert response.json() == {"is_subscriber": True}
+
+
+@pytest.mark.django_db
+def test_mcp_subscriber_matches_bd_pro_by_email(mcp_subscriber):
+    Account.objects.create(email="user@example.com")
+
+    with patch.object(Account, "is_subscriber", new_callable=PropertyMock) as is_pro:
+        is_pro.return_value = True
+        response = mcp_subscriber({"email": "USER@example.com"})
+
+    assert response.json() == {"is_subscriber": True}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("email", ["user@example.com", "unknown@example.com"])
+def test_mcp_subscriber_refuses_accounts_without_access(mcp_subscriber, email):
+    Account.objects.create(email="user@example.com")
+
+    response = mcp_subscriber({"email": email})
+
+    assert response.json() == {"is_subscriber": False}
