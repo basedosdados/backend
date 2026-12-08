@@ -357,9 +357,11 @@ class McpSubscriberView(View):
     """Tell the Base dos Dados MCP server whether an email belongs to a subscriber.
 
     The MCP server signs users in with Google, so it only knows their Google email.
-    It's matched, case-insensitively, against each account's email and GCP email. A
-    subscriber has an active (or trialing) BD Pro subscription, as owner or member,
-    or chatbot access.
+    It's matched, case-insensitively, against the address each account has in the BD
+    Pro Google Group: its GCP email, or its email when it has no GCP email. The MCP
+    server queries BigQuery as the user, so any other Google account would be refused
+    on BD Pro tables. A subscriber has an active (or trialing) BD Pro subscription, as
+    owner or member, or chatbot access.
 
     `POST /account/mcp-subscriber/` with header `X-API-Key: <MCP_API_KEY>` and
     body `{"email": "..."}` returns `{"is_subscriber": bool}`. An email no account
@@ -384,8 +386,9 @@ class McpSubscriberView(View):
 
         email = email.strip()
 
+        without_gcp_email = Q(gcp_email__isnull=True) | Q(gcp_email="")
         accounts = get_user_model().objects.filter(
-            Q(email__iexact=email) | Q(gcp_email__iexact=email)
+            Q(gcp_email__iexact=email) | (without_gcp_email & Q(email__iexact=email))
         )
 
         is_subscriber = any(

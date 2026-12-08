@@ -193,3 +193,25 @@ def test_mcp_subscriber_refuses_accounts_without_access(mcp_subscriber, email):
     response = mcp_subscriber({"email": email})
 
     assert response.json() == {"is_subscriber": False}
+
+
+@pytest.mark.django_db
+def test_mcp_subscriber_refuses_the_email_of_an_account_with_a_gcp_email(mcp_subscriber):
+    # Only the GCP email is in the BD Pro Google Group, so BigQuery would refuse the
+    # other address on BD Pro tables.
+    Account.objects.create(
+        email="user@example.com", gcp_email="user.data@example.org", has_chatbot_access=True
+    )
+
+    response = mcp_subscriber({"email": "user@example.com"})
+
+    assert response.json() == {"is_subscriber": False}
+
+
+@pytest.mark.django_db
+def test_mcp_subscriber_matches_the_email_when_the_gcp_email_is_blank(mcp_subscriber):
+    Account.objects.create(email="user@example.com", gcp_email="", has_chatbot_access=True)
+
+    response = mcp_subscriber({"email": "user@example.com"})
+
+    assert response.json() == {"is_subscriber": True}
