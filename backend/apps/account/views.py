@@ -360,8 +360,9 @@ class McpSubscriberView(View):
     It's matched, case-insensitively, against the address each account has in the BD
     Pro Google Group: its GCP email, or its email when it has no GCP email. The MCP
     server queries BigQuery as the user, so any other Google account would be refused
-    on BD Pro tables. A subscriber has an active (or trialing) BD Pro subscription, as
-    owner or member, or chatbot access.
+    on BD Pro tables. A subscriber is an account that can query BD Pro tables
+    (`Account.has_bd_pro_table_access`): an active (or trialing) BD Pro subscription,
+    as owner or member, or chatbot access.
 
     `POST /account/mcp-subscriber/` with header `X-API-Key: <MCP_API_KEY>` and
     body `{"email": "..."}` returns `{"is_subscriber": bool}`. An email no account
@@ -386,13 +387,14 @@ class McpSubscriberView(View):
 
         email = email.strip()
 
+        # An address can match more than one account: gcp_email isn't unique, and the
+        # same mailbox can be registered twice with different case. Google sign-in and
+        # the Google Group both ignore case, so any entitled match is the same person.
         without_gcp_email = Q(gcp_email__isnull=True) | Q(gcp_email="")
         accounts = get_user_model().objects.filter(
             Q(gcp_email__iexact=email) | (without_gcp_email & Q(email__iexact=email))
         )
 
-        is_subscriber = any(
-            account.has_chatbot_access or account.is_subscriber for account in accounts
-        )
+        is_subscriber = any(account.has_bd_pro_table_access for account in accounts)
 
         return JsonResponse({"is_subscriber": is_subscriber})
