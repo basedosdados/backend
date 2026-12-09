@@ -8,7 +8,9 @@ from unittest.mock import patch
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from graphene_django.utils.testing import graphql_query
 
+from backend.apps.account.models import Account
 from backend.apps.api.v1.models import CloudTable, Dataset, Table
 
 from .admin import DisabledFlowScheduleAdmin, activate_selected, deactivate_selected
@@ -16,6 +18,7 @@ from .models import DisabledFlowSchedule
 
 TOKEN = "test-token"
 AUTH = {"HTTP_AUTHORIZATION": f"Bearer {TOKEN}"}
+GRAPHQL_URL = "/graphql"
 
 
 @override_settings(ALLOWED_HOSTS=["testserver"])
@@ -120,40 +123,6 @@ class SyncDeploymentsViewTests(TestCase):
         mock_client.return_value.set_paused.assert_called_once_with("d4", paused=False)
 
     @patch.dict("os.environ", {"PREFECT3_API_KEY": TOKEN})
-    @patch("backend.apps.admin_data_tools.flow_monitoring.Prefect3Client")
-    def test_row_for_deleted_deployment_is_removed(self, mock_client):
-        DisabledFlowSchedule.objects.create(
-            flow_name="check_update: gone", deployment_id="d5", is_schedule_active=True
-        )
-        self._mock_deployments(mock_client, [])
-        resp = self._post()
-        self.assertEqual(resp.json()["removed_dangling"], 1)
-        self.assertFalse(
-            DisabledFlowSchedule.objects.filter(flow_name="check_update: gone").exists()
-        )
-
-    @patch.dict("os.environ", {"PREFECT3_API_KEY": TOKEN})
-    @patch("backend.apps.admin_data_tools.flow_monitoring.Prefect3Client")
-    def test_row_for_deployment_still_present_is_kept(self, mock_client):
-        DisabledFlowSchedule.objects.create(
-            flow_name="check_update: bar", deployment_id="d4", is_schedule_active=True
-        )
-        self._mock_deployments(
-            mock_client,
-            [
-                {
-                    "id": "d4",
-                    "name": "check_update: bar",
-                    "paused": True,
-                    "schedules": [{"id": "s1"}],
-                }
-            ],
-        )
-        resp = self._post()
-        self.assertEqual(resp.json()["removed_dangling"], 0)
-        self.assertTrue(DisabledFlowSchedule.objects.filter(flow_name="check_update: bar").exists())
-
-    @patch.dict("os.environ", {"PREFECT3_API_KEY": TOKEN})
     @patch("backend.apps.admin_data_tools.schedule_actions.Prefect3Client")
     @patch("backend.apps.admin_data_tools.flow_monitoring.Prefect3Client")
     def test_activate_forces_active_on_previously_paused_deployment(
@@ -254,7 +223,7 @@ class SyncDeploymentsViewTests(TestCase):
     @patch.dict("os.environ", {"PREFECT3_API_KEY": TOKEN})
     @patch("backend.apps.admin_data_tools.schedule_actions.Prefect3Client")
     @patch("backend.apps.admin_data_tools.flow_monitoring.Prefect3Client")
-    def test_activate_skips_dangling_cleanup(self, mock_client, mock_schedule_client):
+    def test_activate_does_not_touch_unrelated_records(self, mock_client, mock_schedule_client):
         DisabledFlowSchedule.objects.create(
             flow_name="check_update: untouched", deployment_id="d8", is_schedule_active=True
         )
@@ -270,7 +239,6 @@ class SyncDeploymentsViewTests(TestCase):
             ],
         )
         resp = self._post({"activate": ["check_update: other"]})
-        self.assertEqual(resp.json()["removed_dangling"], 0)
         self.assertEqual(resp.json()["errors"], 0)
         self.assertTrue(
             DisabledFlowSchedule.objects.filter(flow_name="check_update: untouched").exists()
@@ -289,8 +257,7 @@ class SyncDeploymentsViewTests(TestCase):
             flow_name="check_update: untouched", deployment_id="d10", is_schedule_active=True
         )
         self._mock_deployments(mock_client, [])
-        resp = self._post({"activate": []})
-        self.assertEqual(resp.json()["removed_dangling"], 0)
+        self._post({"activate": []})
         mock_client.return_value.iter_deployments.assert_called_once_with(names=[])
         self.assertTrue(
             DisabledFlowSchedule.objects.filter(flow_name="check_update: untouched").exists()
@@ -1010,3 +977,95 @@ class FlowFailedWebhookViewTests(TestCase):
 
         self.assertEqual(resp.json()["action"], "already_paused")
         mock_client.return_value.set_paused.assert_not_called()
+
+
+_LOGIN_MUTATION = """
+    mutation($email: String!, $password: String!) {
+        tokenAuth(email: $email, password: $password) { token }
+    }
+"""
+
+_CLEAN_DANGLING_MUTATION = """
+    mutation($flowNames: [String]!) {
+        cleanDanglingFlowSchedules(flowNames: $flowNames) {
+            ok
+            removed
+            errors
+        }
+    }
+"""
+
+
+@override_settings(ALLOWED_HOSTS=["testserver"])
+class CleanDanglingFlowSchedulesMutationTests(TestCase):
+    """Cover the GraphQL mutation the Prefect-side weekly cleanup flow calls.
+
+    Reuses the same auth every other pipelines-to-backend mutation already
+    uses (`tokenAuth` + a staff account) instead of a new credential
+    mechanism — see `pipelines.utils.metadata.client.MetadataClient`.
+    """
+
+    def setUp(self):
+        self.client = Client()
+        self.staff = Account.objects.create(
+            email="staff@example.com", password="12345678", is_admin=True, is_active=True
+        )
+        self.non_staff = Account.objects.create(
+            email="non-staff@example.com", password="12345678", is_admin=False, is_active=True
+        )
+
+    def _token_for(self, email):
+        response = graphql_query(
+            query=_LOGIN_MUTATION,
+            client=self.client,
+            graphql_url=GRAPHQL_URL,
+            variables={"email": email, "password": "12345678"},
+        )
+        return json.loads(response.content)["data"]["tokenAuth"]["token"]
+
+    def _mutate(self, email, flow_names):
+        token = self._token_for(email)
+        response = graphql_query(
+            query=_CLEAN_DANGLING_MUTATION,
+            client=self.client,
+            graphql_url=GRAPHQL_URL,
+            variables={"flowNames": flow_names},
+            headers={"HTTP_AUTHORIZATION": f"Bearer {token}"},
+        )
+        return json.loads(response.content)["data"]["cleanDanglingFlowSchedules"]
+
+    def test_staff_account_removes_only_named_flows(self):
+        DisabledFlowSchedule.objects.create(
+            flow_name="check_update: gone", deployment_id="d1", is_schedule_active=True
+        )
+        DisabledFlowSchedule.objects.create(
+            flow_name="check_update: kept", deployment_id="d2", is_schedule_active=True
+        )
+        result = self._mutate(self.staff.email, ["check_update: gone"])
+        self.assertEqual(result, {"ok": True, "removed": 1, "errors": []})
+        self.assertFalse(
+            DisabledFlowSchedule.objects.filter(flow_name="check_update: gone").exists()
+        )
+        self.assertTrue(
+            DisabledFlowSchedule.objects.filter(flow_name="check_update: kept").exists()
+        )
+
+    def test_empty_list_removes_nothing(self):
+        DisabledFlowSchedule.objects.create(
+            flow_name="check_update: kept", deployment_id="d2", is_schedule_active=True
+        )
+        result = self._mutate(self.staff.email, [])
+        self.assertEqual(result, {"ok": True, "removed": 0, "errors": []})
+        self.assertTrue(
+            DisabledFlowSchedule.objects.filter(flow_name="check_update: kept").exists()
+        )
+
+    def test_non_staff_account_is_denied(self):
+        DisabledFlowSchedule.objects.create(
+            flow_name="check_update: kept", deployment_id="d2", is_schedule_active=True
+        )
+        result = self._mutate(self.non_staff.email, ["check_update: kept"])
+        self.assertEqual(result, {"ok": False, "removed": 0, "errors": ["Permission denied"]})
+        self.assertTrue(
+            DisabledFlowSchedule.objects.filter(flow_name="check_update: kept").exists()
+        )

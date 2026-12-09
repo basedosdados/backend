@@ -304,10 +304,7 @@ class SyncDeploymentsView(View):
 
     When ``activate`` is given, only those deployments are fetched and synced
     (a selective sync for the handful a CI run just registered, instead of
-    paginating through every deployment in Prefect) and the dangling-record
-    cleanup below is skipped (a partial sync can't tell a deployment is
-    actually gone from Prefect, only that it wasn't in the list it was asked
-    to check).
+    paginating through every deployment in Prefect).
 
     Also resolves and keeps in sync which ``Table``(s) each deployment feeds
     (see ``_resolve_table_ids``), linking them via ``Table.flow_schedule`` —
@@ -315,16 +312,12 @@ class SyncDeploymentsView(View):
     resolve to. Zero is the normal case for a flow matching neither naming
     convention, not an error.
 
-    A deployment deleted from Prefect entirely (not just stripped of its
-    schedule) never shows up in ``iter_deployments()`` again, so the loop
-    below never revisits its row. Left alone, that row sits forever pointing
-    at a ``deployment_id`` nothing resolves to — found in production as 104
-    such rows after a single migration PR deleted its deployments outright
-    (basedosdados/pipelines#2155). After the loop, any ``DisabledFlowSchedule``
-    row whose ``flow_name`` wasn't seen in this sync is exactly that case, and
-    gets deleted. Safe unconditionally: ``Table.flow_schedule`` is
-    ``on_delete=SET_NULL``, so this only ever clears a stale link, never
-    cascades.
+    A deployment deleted from Prefect entirely leaves its
+    ``DisabledFlowSchedule`` row dangling, pointing at a ``deployment_id``
+    nothing resolves to — this view does not detect or clean that up (see
+    ``CleanDanglingFlowSchedules``, the GraphQL mutation in
+    ``admin_data_tools.graphql`` the Prefect-side weekly cleanup flow calls
+    instead — basedosdados/pipelines#2155).
     """
 
     def post(self, request):
@@ -348,8 +341,7 @@ class SyncDeploymentsView(View):
         Returns:
             ``JsonResponse`` with a summary dict containing counts for
             ``created``, ``updated``, ``activated``, ``paused``,
-            ``removed_no_schedule``, ``removed_dangling``, ``tables_linked``,
-            and ``errors``.
+            ``removed_no_schedule``, ``tables_linked``, and ``errors``.
             Returns 401 if the bearer token is invalid.
         """
         if not _check_bearer_token(request):
@@ -414,7 +406,6 @@ class SyncDeploymentsView(View):
             "activated": 0,
             "paused": 0,
             "removed_no_schedule": 0,
-            "removed_dangling": 0,
             "tables_linked": 0,
             "errors": 0,
         }
@@ -454,24 +445,6 @@ class SyncDeploymentsView(View):
             except Exception as exc:
                 logger.error(f"Error syncing deployment {name}: {exc}")
                 results["errors"] += 1
-
-        # A partial sync only ever saw the few deployments it was asked to
-        # activate — treating everything else as "gone from Prefect" would
-        # wipe out the rest of the table. Only a full sync (no `activate`)
-        # can tell a deployment is actually dangling.
-        #
-        # `is_selective_sync` is what actually gates this — it isn't derived
-        # from `deployments`/`client.iter_deployments(names=...)` itself. Any
-        # future call site that fetches a filtered subset of deployments
-        # another way must gate this same cleanup on an equivalent flag, or
-        # it will delete legitimate rows for deployments that were simply
-        # never fetched, not actually gone from Prefect.
-        if not is_selective_sync:
-            seen_names = {dep["name"] for dep in deployments}
-            dangling_deleted, _ = DisabledFlowSchedule.objects.exclude(
-                flow_name__in=seen_names
-            ).delete()
-            results["removed_dangling"] = dangling_deleted
 
         logger.info(f"Sync complete: {results}")
         return JsonResponse(results)
