@@ -377,6 +377,15 @@ class Account(BaseModel, AbstractBaseUser, PermissionsMixin):
         return bool(self.pro_subscription)
 
     @property
+    def has_bd_pro_table_access(self) -> bool:
+        """Whether the account belongs in the Google Group that grants BD Pro tables.
+
+        Both BD Pro subscribers and chatbot users can query BD Pro tables in
+        BigQuery with their own Google account (`gcp_email or email`).
+        """
+        return self.is_subscriber or bool(self.has_chatbot_access)
+
+    @property
     def customer(self):
         return self.djstripe_customers.first()
 

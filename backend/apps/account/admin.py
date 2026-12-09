@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.admin import ModelAdmin
 from django.contrib.auth.admin import UserAdmin as BaseAccountAdmin
 from django.contrib.auth.forms import ReadOnlyPasswordHashField
@@ -20,6 +20,7 @@ from backend.apps.account.models import (
     Team,
 )
 from backend.apps.account.tasks import sync_subscription_task
+from backend.apps.account_payment.webhooks import add_user, remove_user
 
 
 def sync_subscription(modeladmin: ModelAdmin, request: HttpRequest, queryset: QuerySet):
@@ -316,6 +317,32 @@ class AccountAdmin(BaseAccountAdmin):
 
     is_subscriber.boolean = True
     is_subscriber.short_description = "Subscriber"
+
+    def save_model(self, request, obj, form, change):
+        """Save the account, and keep the Google Group in step with chatbot access.
+
+        Chatbot access also grants BD Pro tables in BigQuery, so ticking or unticking
+        "Tem acesso ao chatbot" adds the account's `gcp_email or email` to the Google
+        Group or removes it (`remove_user` keeps it if the account still has BD Pro).
+        A Google API failure doesn't undo the save; the admin is warned instead.
+        """
+        super().save_model(request, obj, form, change)
+
+        if "has_chatbot_access" not in form.changed_data:
+            return
+
+        email = obj.gcp_email or obj.email
+        try:
+            if obj.has_chatbot_access:
+                add_user(email, account=obj, event_context="admin")
+            else:
+                remove_user(email, event_context="admin")
+        except Exception as e:
+            self.message_user(
+                request,
+                f"Acesso ao chatbot salvo, mas o Google Group não foi atualizado para {email}: {e}",
+                level=messages.WARNING,
+            )
 
 
 class TeamAdmin(admin.ModelAdmin):

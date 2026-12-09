@@ -242,9 +242,9 @@ def _account_has_active_non_chatbot_subscription(account: Account) -> bool:
     """Check if an account has an active/trialing non-chatbot subscription.
 
     Used by `remove_user` to decide whether an account should keep its
-    Google Group membership: chatbot subscriptions don't grant Google Group
-    access, so only non-chatbot (e.g. bd_pro) subscriptions should block
-    removal.
+    Google Group membership. Chatbot access is checked separately, through
+    `has_chatbot_access` (see `Account.has_bd_pro_table_access`), which also
+    covers access granted by hand in the admin.
 
     Args:
         account: The account whose Stripe subscriptions to check.
@@ -314,6 +314,10 @@ def _set_account_chatbot_access(
 ) -> None:
     """Grant or revoke an account's chatbot access, protecting admins.
 
+    Chatbot access also grants BD Pro tables in BigQuery, so the account's
+    `gcp_email or email` is added to the Google Group on grant and removed
+    on revocation (`remove_user` keeps it if the account still has BD Pro).
+
     Admin accounts are never automatically stripped of chatbot access by a
     webhook; a revocation attempt for an admin is logged and skipped.
 
@@ -332,6 +336,12 @@ def _set_account_chatbot_access(
         logger.info(f"{wc.ctx}{log_message}")
         account.has_chatbot_access = enabled
         account.save(update_fields=["has_chatbot_access"])
+
+        email = account.gcp_email or account.email
+        if enabled:
+            add_user(email, account=account, event_context=wc.event_context)
+        else:
+            remove_user(email, event_context=wc.event_context)
     except Exception as e:
         logger.error(f"{wc.ctx}{e}")
 
@@ -434,9 +444,15 @@ def remove_user(email: str, group_key: str = None, event_context: str = None) ->
     """Remove a user from the Google Group used to gate BD Pro access.
 
     Refuses to remove admin accounts, and refuses to remove any account that
-    still has an active subscriber flag or an active non-chatbot
-    subscription (chatbot subscriptions don't grant Google Group access, so
-    they don't block removal here).
+    still has access to BD Pro tables (`Account.has_bd_pro_table_access`: BD
+    Pro or chatbot access).
+
+    It also refuses while the account's Stripe customer has an active or
+    trialing non-chatbot subscription. That check reads Stripe directly, so
+    it catches what `has_bd_pro_table_access` can miss: a subscription whose
+    internal `Subscription` row doesn't exist yet, or a product whose code
+    doesn't contain `bd_pro`. Granting adds any non-chatbot product to the
+    group, so removal follows the same rule.
 
     Args:
         email: Email address to remove; matched against the account's email
@@ -476,14 +492,10 @@ def remove_user(email: str, group_key: str = None, event_context: str = None) ->
             logger.warning(f"{ctx}Bloqueado: {raw_email} é admin. Não removido do Google Groups.")
             return
 
-        has_active_sub = getattr(
-            user, "is_subscriber", False
-        ) or _account_has_active_non_chatbot_subscription(user)
-
-        if has_active_sub:
+        if user.has_bd_pro_table_access or _account_has_active_non_chatbot_subscription(user):
             logger.warning(
-                f"{ctx}Bloqueado: {raw_email} possui uma assinatura ativa. "
-                "Não removido do Google Groups."
+                f"{ctx}Bloqueado: {raw_email} ainda possui uma assinatura ativa "
+                "de BD Pro ou do chatbot. Não removido do Google Groups."
             )
             return
 
@@ -594,10 +606,10 @@ def apply_active_subscription_entitlements(
     """Grant entitlements for an active, trialing, or resumed subscription.
 
     Routes the grant based on the subscription's product: chatbot
-    subscriptions set `account.has_chatbot_access`, other products add the
-    customer to the Google Group. If there's no matching internal account
-    and the product isn't chatbot, the Google Group is granted by email
-    alone.
+    subscriptions set `account.has_chatbot_access` and add the account to
+    the Google Group, other products add the customer to the Google Group.
+    If there's no matching internal account and the product isn't chatbot,
+    the Google Group is granted by email alone.
 
     Args:
         wc: Context for the originating webhook event.
@@ -646,8 +658,9 @@ def apply_inactive_subscription_entitlements(
 
     Routes the revocation based on the subscription's product: for chatbot
     subscriptions, access is only revoked if the account has no other
-    active/trialing chatbot subscription; for other products, the customer
-    is removed from the Google Group.
+    active/trialing chatbot subscription, and the account leaves the Google
+    Group unless it still has BD Pro; for other products, the customer is
+    removed from the Google Group.
 
     Args:
         wc: Context for the originating webhook event.

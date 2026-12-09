@@ -3,11 +3,13 @@ import json
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
+from django.contrib import admin, messages
 from django.test.client import Client
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
+from backend.apps.account.admin import AccountAdmin
 from backend.apps.account.models import Account
 
 
@@ -215,3 +217,74 @@ def test_mcp_subscriber_matches_the_email_when_the_gcp_email_is_blank(mcp_subscr
     response = mcp_subscriber({"email": "user@example.com"})
 
     assert response.json() == {"is_subscriber": True}
+
+
+@pytest.fixture
+def save_in_admin():
+    """Save an account through the Django admin, with the Google Group calls patched."""
+    account_admin = AccountAdmin(Account, admin.site)
+    request = MagicMock()
+
+    with (
+        patch("backend.apps.account.admin.add_user") as add_user,
+        patch("backend.apps.account.admin.remove_user") as remove_user,
+        patch.object(AccountAdmin, "message_user") as message_user,
+    ):
+
+        def save(account: Account, changed_data: list[str]):
+            account_admin.save_model(
+                request, account, MagicMock(changed_data=changed_data), change=True
+            )
+
+        save.add_user = add_user
+        save.remove_user = remove_user
+        save.message_user = message_user
+        yield save
+
+
+@pytest.mark.django_db
+def test_admin_granting_chatbot_access_adds_the_google_account_to_the_group(save_in_admin):
+    account = Account.objects.create(email="user@example.com", gcp_email="user@gmail.com")
+    account.has_chatbot_access = True
+
+    save_in_admin(account, ["has_chatbot_access"])
+
+    save_in_admin.add_user.assert_called_once_with(
+        "user@gmail.com", account=account, event_context="admin"
+    )
+    save_in_admin.remove_user.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_admin_revoking_chatbot_access_removes_the_account_from_the_group(save_in_admin):
+    account = Account.objects.create(email="user@example.com", has_chatbot_access=True)
+    account.has_chatbot_access = False
+
+    save_in_admin(account, ["has_chatbot_access"])
+
+    save_in_admin.remove_user.assert_called_once_with("user@example.com", event_context="admin")
+    save_in_admin.add_user.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_admin_saves_that_keep_chatbot_access_leave_the_group_alone(save_in_admin):
+    account = Account.objects.create(email="user@example.com", has_chatbot_access=True)
+    account.first_name = "User"
+
+    save_in_admin(account, ["first_name"])
+
+    save_in_admin.add_user.assert_not_called()
+    save_in_admin.remove_user.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_admin_warns_when_the_google_group_fails_and_keeps_the_save(save_in_admin):
+    save_in_admin.add_user.side_effect = RuntimeError("Google API down")
+    account = Account.objects.create(email="user@example.com")
+    account.has_chatbot_access = True
+
+    save_in_admin(account, ["has_chatbot_access"])
+
+    account.refresh_from_db()
+    assert account.has_chatbot_access is True
+    assert save_in_admin.message_user.call_args.kwargs["level"] == messages.WARNING
