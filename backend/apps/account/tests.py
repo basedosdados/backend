@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 import json
+from io import StringIO
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from django.contrib import admin, messages
+from django.core.management import call_command
 from django.test.client import Client
 from django.urls import reverse
 from django.utils.encoding import force_bytes
@@ -288,3 +290,34 @@ def test_admin_warns_when_the_google_group_fails_and_keeps_the_save(save_in_admi
     account.refresh_from_db()
     assert account.has_chatbot_access is True
     assert save_in_admin.message_user.call_args.kwargs["level"] == messages.WARNING
+
+
+@pytest.mark.django_db
+def test_backfill_adds_every_chatbot_user_to_the_group():
+    chatbot = Account.objects.create(
+        email="chatbot@example.com", gcp_email="chatbot@gmail.com", has_chatbot_access=True
+    )
+    Account.objects.create(email="free@example.com")
+
+    with patch(
+        "backend.apps.account.management.commands.add_chatbot_users_to_google_group.add_user"
+    ) as add_user:
+        call_command("add_chatbot_users_to_google_group", stdout=StringIO())
+
+    add_user.assert_called_once_with(
+        "chatbot@gmail.com", account=chatbot, event_context="backfill do chatbot"
+    )
+
+
+@pytest.mark.django_db
+def test_backfill_dry_run_only_lists_the_emails():
+    Account.objects.create(email="chatbot@example.com", has_chatbot_access=True)
+    stdout = StringIO()
+
+    with patch(
+        "backend.apps.account.management.commands.add_chatbot_users_to_google_group.add_user"
+    ) as add_user:
+        call_command("add_chatbot_users_to_google_group", "--dry-run", stdout=stdout)
+
+    add_user.assert_not_called()
+    assert "chatbot@example.com" in stdout.getvalue()
