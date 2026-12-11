@@ -1,48 +1,14 @@
 # -*- coding: utf-8 -*-
 
-from graphene import UUID, Boolean, Field, Float, List, Mutation, ObjectType, String
-from graphene_django import DjangoObjectType
+from graphene import UUID, Boolean, Field, List, Mutation, ObjectType, String
 
 from backend.apps.api.v1.models import (
     CloudTable,
     Column,
     ObservationLevel,
     Table,
-    TableNeighbor,
 )
 from backend.apps.api.v1.sql_generator import OneBigTableQueryGenerator
-from backend.custom.graphql_base import PlainTextNode
-
-
-class TableNeighborNode(DjangoObjectType):
-    """Similiar tables and columns with filters"""
-
-    table_id = String()
-    table_name = String()
-    dataset_id = String()
-    dataset_name = String()
-    score = Float()
-
-    class Meta:
-        model = TableNeighbor
-        fields = ("id",)
-        filter_fields = ("id",)
-        interfaces = (PlainTextNode,)
-
-    def resolve__table_id(root, info):
-        return root.table_b.pk
-
-    def resolve__table_name(root, info):
-        return root.table_b.name
-
-    def resolve__dataset_id(root, info):
-        return root.table_b.dataset.pk
-
-    def resolve__dataset_name(root, info):
-        return root.table_b.dataset.name
-
-    def resolve_score(root, info):
-        return root.score
 
 
 class ReorderTables(Mutation):
@@ -122,12 +88,6 @@ class CoverageSpecType(ObjectType):
 
 
 class Query(ObjectType):
-    get_table_neighbor = List(
-        TableNeighborNode,
-        table_id=UUID(required=True),
-        theme=String(),
-        share_theme=Boolean(),
-    )
     get_table_one_big_table_query = String(
         table_id=UUID(required=True),
         columns=List(String),
@@ -141,9 +101,6 @@ class Query(ObjectType):
         "the Table UUID) and returns its coverage_columns and derived tier. "
         "Null if no CloudTable matches those ids.",
     )
-
-    def resolve_get_table_neighbor(root, info, table_id, **kwargs):
-        return TableNeighbor.objects.filter(table_a__pk=table_id).all()
 
     def resolve_coverage_spec(root, info, dataset_id, table_id, **kwargs):
         """Resolves coverageSpec for a table identified by its BigQuery ids.
