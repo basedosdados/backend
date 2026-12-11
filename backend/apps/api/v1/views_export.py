@@ -2,9 +2,6 @@
 import csv
 import io
 
-from django.http import HttpResponse
-from django.views import View
-
 from backend.apps.api.v1.models import Table
 
 LOCALES = ("pt", "en", "es")
@@ -139,23 +136,3 @@ def generate_catalog_csv(locale: str = "pt") -> bytes:
         )
 
     return buffer.getvalue().encode("utf-8")
-
-
-class ExportTablesView(View):
-    def get(self, request, *args, **kwargs):
-        """Serve o CSV do catálogo completo de tabelas para download.
-
-        Args:
-            request: Requisição HTTP; aceita o parâmetro de query `locale`
-                ("pt", "en" ou "es").
-
-        Returns:
-            HttpResponse com o CSV como anexo (`catalog_bd.csv`).
-        """
-        locale = request.GET.get("locale", "pt")
-        if locale not in LOCALES:
-            locale = "pt"
-
-        response = HttpResponse(generate_catalog_csv(locale), content_type="text/csv")
-        response["Content-Disposition"] = 'attachment; filename="catalog_bd.csv"'
-        return response
