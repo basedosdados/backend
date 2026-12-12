@@ -11,7 +11,7 @@ from loguru import logger
 from pandas import read_gbq
 from requests import get
 
-from backend.apps.api.v1.models import Dataset, RawDataSource, Table, TableNeighbor
+from backend.apps.api.v1.models import Dataset, RawDataSource, Table
 from backend.apps.api.v1.views_export import LOCALES, generate_catalog_csv
 from backend.custom.client import Messenger, get_gbq_client, get_gcs_client, send_discord_message
 from backend.custom.environment import production_task
@@ -19,8 +19,7 @@ from backend.custom.environment import production_task
 logger = logger.bind(module="api.v1")
 
 # Mesmo bucket público que já serve o site (basedosdados-website), pasta própria
-# pro catálogo — ver backend/apps/api/v1/views_export.py pro endpoint que ainda
-# gera esse CSV on-demand (export/catalog/, mantido por enquanto).
+# pro catálogo.
 CATALOG_BUCKET = "basedosdados-website"
 CATALOG_PREFIX = "catalog"
 
@@ -132,18 +131,6 @@ def update_table_metadata_task(table_pks: list[str] = None):
             logger.warning(f"{table}: {exc}")
 
     messenger.send()
-
-
-# Desativada (issue #1155): a feature de "tabelas parecidas" que essa task
-# alimenta (TableNeighbor) não é mais usada. Função mantida (sem
-# @db_periodic_task) pra facilitar reativar se precisar — mesmo padrão já
-# usado em check_links_task. gen_neighbors() também tem um N+1 próprio
-# (11.867 spans pras 846 tabelas, sem prefetch_related nenhum), não corrigido
-# porque não vale o esforço numa feature descontinuada.
-def update_table_neighbors_task():
-    for table in Table.objects.all():
-        for neighbor in table.gen_neighbors():
-            TableNeighbor.objects.update_or_create(**neighbor)
 
 
 @db_periodic_task(crontab(day_of_week="1-5", hour="7", minute="0"))

@@ -69,7 +69,6 @@ from backend.apps.api.v1.models import (
     ResearchPaper,
     Status,
     Table,
-    TableNeighbor,
     Tag,
     Theme,
     Update,
@@ -79,7 +78,6 @@ from backend.apps.api.v1.tasks import (
     update_page_views_task,
     update_search_index_task,
     update_table_metadata_task,
-    update_table_neighbors_task,
 )
 from backend.custom.client import get_gbq_client
 
@@ -355,14 +353,6 @@ def update_table_metadata(modeladmin: ModelAdmin, request: HttpRequest, queryset
 
 
 update_table_metadata.short_description = "Atualizar metadados das tabelas"
-
-
-def update_table_neighbors(modeladmin: ModelAdmin, request: HttpRequest, queryset: QuerySet):
-    """Update all table neighbors"""
-    update_table_neighbors_task()
-
-
-update_table_neighbors.short_description = "Atualizar os vizinhos das tabelas"
 
 
 def update_page_views(modeladmin: ModelAdmin, request: HttpRequest, queryset: QuerySet):
@@ -714,7 +704,6 @@ class TableAdmin(OrderedInlineModelAdminMixin, TabbedTranslationAdmin):
         reset_column_order,
         reorder_observation_levels,
         update_table_metadata,
-        update_table_neighbors,
         update_page_views,
     ]
     inlines = [
@@ -994,26 +983,6 @@ class TableAdmin(OrderedInlineModelAdminMixin, TabbedTranslationAdmin):
         return format_html("{}{}<br>{}", update_html, sync_button_html, raw_data_source_html)
 
     get_update_display.short_description = "Update and Poll Info"
-
-
-class TableNeighborAdmin(admin.ModelAdmin):
-    search_fields = [
-        "table_a__name",
-        "table_b__name",
-    ]
-    list_filter = [
-        "table_a",
-        "table_b",
-    ]
-    list_display = [
-        "table_a",
-        "table_b",
-        "similarity",
-        "similarity_of_area",
-        "similarity_of_datetime",
-        "similarity_of_directory",
-    ]
-    ordering = ["table_a", "table_b"]
 
 
 class MeasurementUnitCategoryAdmin(TabbedTranslationAdmin):
@@ -1650,7 +1619,6 @@ admin.site.register(Researcher, ResearcherAdmin)
 admin.site.register(ResearchPaper, ResearchPaperAdmin)
 admin.site.register(Status, StatusAdmin)
 admin.site.register(Table, TableAdmin)
-admin.site.register(TableNeighbor, TableNeighborAdmin)
 admin.site.register(Tag, TagAdmin)
 admin.site.register(Theme, ThemeAdmin)
 admin.site.register(Update, UpdateAdmin)
