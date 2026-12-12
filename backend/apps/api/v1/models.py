@@ -208,24 +208,6 @@ class Coverage(BaseModel):
 
     coverage_type.short_description = "Coverage Type"
 
-    def get_similarity_of_area(self, other: "Coverage"):
-        if not self.area:
-            return 0
-        if not other.area:
-            return 0
-        if self.area.name.startswith(other.area.name):
-            return 1
-        if other.area.name.startswith(self.area.name):
-            return 1
-        return 0
-
-    def get_similarity_of_datetime(self, other: "Coverage"):
-        for dt_self in self.datetime_ranges.all():
-            for dt_other in other.datetime_ranges.all():
-                if dt_self.get_similarity_of_datetime(dt_other):
-                    return 1
-        return 0
-
     def clean(self) -> None:
         """
         Assert that only one of "table", "raw_data_source",
@@ -1584,13 +1566,6 @@ class Table(BaseModel, OrderedModel):
         return get_spatial_coverage_name([self], locale="es")
 
     @property
-    def neighbors(self) -> list[dict]:
-        """Similiar tables and columns without filters"""
-        all_neighbors = [t.as_dict for t in TableNeighbor.objects.filter(table_a=self)]
-        all_neighbors = sorted(all_neighbors, key=lambda item: item["score"], reverse=True)
-        return all_neighbors
-
-    @property
     def last_updated_at(self):
         updates = [u.get("latest") for u in self.updates.all().values("latest") if u.get("latest")]
         return max(updates) if updates else None
@@ -1642,81 +1617,6 @@ class Table(BaseModel, OrderedModel):
         most_common_unit = list(set(units))
         return most_common_unit
 
-    def get_similarity_of_area(self, other: "Table"):
-        count_all = 0
-        count_yes = 0
-        for cov_self in self.coverages.all():
-            for cov_other in other.coverages.all():
-                count_all += 1
-                count_yes += cov_self.get_similarity_of_area(cov_other)
-        return count_yes / count_all if count_all else 0
-
-    def get_similarity_of_datetime(self, other: "Table"):
-        count_all = 0
-        count_yes = 0
-        for cov_self in self.coverages.all():
-            for cov_other in other.coverages.all():
-                count_all += 1
-                count_yes += cov_self.get_similarity_of_datetime(cov_other)
-        return count_yes / count_all if count_all else 0
-
-    def get_similarity_of_directory(self, other: "Table"):
-        self_columns = (
-            self.columns
-            .filter(directory_primary_key__isnull=False)
-            .exclude(directory_primary_key__table__dataset__slug="diretorios_data_tempo")
-            .all()
-        )  # fmt: skip
-        self_directories = set(c.directory_primary_key for c in self_columns)
-        other_columns = (
-            other.columns
-            .filter(directory_primary_key__isnull=False)
-            .exclude(directory_primary_key__table__dataset__slug="diretorios_data_tempo")
-            .all()
-        )  # fmt: skip
-        other_directories = set(c.directory_primary_key for c in other_columns)
-        intersection = self_directories.intersection(other_directories)
-        return len(intersection) / len(self_directories), intersection
-
-    def gen_neighbors(self) -> list[dict]:
-        self_columns = (
-            self.columns
-            .filter(directory_primary_key__isnull=False)
-            .exclude(directory_primary_key__table__dataset__slug="diretorios_data_tempo")
-            .all()
-        )  # fmt: skip
-        self_directories = set(c.directory_primary_key for c in self_columns)
-        if not self_directories:
-            return []
-        all_tables = (
-            Table.objects
-            .exclude(id=self.id)
-            .exclude(is_directory=True)
-            .exclude(status__slug__in=["under_review", "excluded"])
-            .filter(columns__directory_primary_key__isnull=False)
-            .distinct()
-            .all()
-        )  # fmt: skip
-        all_neighbors = []
-        for table in all_tables:
-            similarity_of_area = self.get_similarity_of_area(table)
-            similarity_of_datetime = self.get_similarity_of_datetime(table)
-            similarity_of_directory, columns = self.get_similarity_of_directory(table)
-            similarity_of_popularity = table.dataset.popularity
-            if not similarity_of_area or not similarity_of_datetime or not similarity_of_directory:
-                continue
-            all_neighbors.append(
-                {
-                    "table_a": self,
-                    "table_b": table,
-                    "similarity_of_area": similarity_of_area,
-                    "similarity_of_datetime": similarity_of_datetime,
-                    "similarity_of_directory": similarity_of_directory,
-                    "similarity_of_popularity": similarity_of_popularity,
-                }
-            )
-        return all_neighbors
-
     def clean(self):
         """
         Clean method for Table model
@@ -1764,57 +1664,6 @@ class Table(BaseModel, OrderedModel):
             if error := self._coverage_entity_combination_error(coverage_entity_slugs):
                 errors["coverage_columns"] = error
 
-        if errors:
-            raise ValidationError(errors)
-        return super().clean()
-
-
-class TableNeighbor(BaseModel):
-    table_a = models.ForeignKey(
-        Table,
-        on_delete=models.DO_NOTHING,
-        related_name="tableneighbor_a_set",
-    )
-    table_b = models.ForeignKey(
-        Table,
-        on_delete=models.DO_NOTHING,
-        related_name="tableneighbor_b_set",
-    )
-
-    similarity = models.FloatField(default=0)
-    similarity_of_area = models.FloatField(default=0)
-    similarity_of_datetime = models.FloatField(default=0)
-    similarity_of_directory = models.FloatField(default=0)
-    similarity_of_popularity = models.FloatField(default=0)
-
-    class Meta:
-        db_table = "table_neighbor"
-        constraints = [
-            models.UniqueConstraint(
-                fields=["table_a", "table_b"],
-                name="table_neighbor_unique_constraint",
-            ),
-        ]
-
-    @property
-    def score(self):
-        return round(self.similarity_of_directory, 2) + round(self.similarity_of_popularity, 2)
-
-    @property
-    def as_dict(self):
-        return {
-            "table_id": str(self.table_b.pk),
-            "table_name": self.table_b.name,
-            "dataset_id": str(self.table_b.dataset.pk),
-            "dataset_name": self.table_b.dataset.name,
-            "score": self.score,
-        }
-
-    def clean(self) -> None:
-        errors = {}
-        if self.table_a.pk == self.table_b.pk:
-            errors["table_a"] = "Table neighbors A & B shouldn't be the same"
-            errors["table_b"] = "Table neighbors A & B shouldn't be the same"
         if errors:
             raise ValidationError(errors)
         return super().clean()
