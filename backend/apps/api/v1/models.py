@@ -834,6 +834,7 @@ class Dataset(BaseModel):
     )
 
     graphql_nested_filter_fields_whitelist = ["id", "slug"]
+    graphql_select_related = ["status"]
     graphql_prefetch_related = [
         "organizations",
         "themes",
@@ -849,6 +850,10 @@ class Dataset(BaseModel):
         "raw_data_sources__status",
         "raw_data_sources__languages",
         "raw_data_sources__area_ip_address_required",
+        "raw_data_sources__updates",
+        "raw_data_sources__polls",
+        "raw_data_sources__quality_checks",
+        "quality_checks",
     ]
 
     def __str__(self):
@@ -1383,17 +1388,29 @@ class Table(BaseModel, OrderedModel):
         "columns__bigquery_type",
         "columns__coverage_entity",
         "columns__coverage_entity__category",
-        # Must match the depth of Column.graphql_prefetch_related
-        # ("coverages"/"coverages__datetime_ranges"/"coverages__area"): when
+        "columns__directory_primary_key",
+        "columns__status",
+        # Must match the depth of Column.graphql_select_related/
+        # graphql_prefetch_related ("coverages"/"coverages__datetime_ranges"/
+        # "coverages__area"/"directory_primary_key"/"status"/
+        # "column_original_names"/"dictionaries"/"quality_checks"): when
         # Column is reached nested under Table (not queried directly), its
-        # own prefetch never runs — create_node_factory's get_queryset()
-        # skips it because the manager already has a (shallower) result
-        # cache from this prefetch, so a shallower entry here would
-        # silently shadow Column.temporal_coverage/spatial_coverage's own
-        # declared depth.
+        # own select_related/prefetch_related never runs — create_node_factory's
+        # get_queryset() skips it because the manager already has a
+        # (shallower) result cache from this prefetch, so a shallower/
+        # missing entry here would silently shadow Column's own declared
+        # depth. `directory_primary_key` was already missing here before
+        # today (pre-existing gap, same root cause as the shadowing bug
+        # documented for "coverages" — only caught now while testing the
+        # new `status` field).
         "columns__coverages",
         "columns__coverages__datetime_ranges",
         "columns__coverages__area",
+        "columns__column_original_names",
+        "columns__dictionaries",
+        "columns__quality_checks",
+        "updates",
+        "quality_checks",
     ]
 
     # Entity slug sets (from Column.coverage_entity) that make a coherent
@@ -1636,7 +1653,11 @@ class Table(BaseModel, OrderedModel):
 
     @property
     def last_updated_at(self):
-        updates = [u.get("latest") for u in self.updates.all().values("latest") if u.get("latest")]
+        # Iterar os objetos (não `.values()`) preserva o cache do
+        # prefetch_related — `.values()` clona pra um QuerySet novo e
+        # perde o `_result_cache` já populado, forçando uma query nova
+        # mesmo com "updates" declarado em graphql_prefetch_related.
+        updates = [u.latest for u in self.updates.all() if u.latest]
         return max(updates) if updates else None
 
     @property
@@ -1868,8 +1889,16 @@ class Column(BaseModel, OrderedModel):
         "coverage_entity",
         "coverage_entity__category",
         "directory_primary_key",
+        "status",
     ]
-    graphql_prefetch_related = ["coverages", "coverages__datetime_ranges", "coverages__area"]
+    graphql_prefetch_related = [
+        "coverages",
+        "coverages__datetime_ranges",
+        "coverages__area",
+        "column_original_names",
+        "dictionaries",
+        "quality_checks",
+    ]
 
     def __str__(self):
         return f"{str(self.table.dataset.slug)}.{self.table.slug}.{str(self.name)}"
@@ -2166,7 +2195,7 @@ class RawDataSource(BaseModel, OrderedModel):
 
     graphql_nested_filter_fields_whitelist = ["id"]
     graphql_select_related = ["dataset", "availability", "license", "status"]
-    graphql_prefetch_related = ["languages", "area_ip_address_required"]
+    graphql_prefetch_related = ["languages", "area_ip_address_required", "updates", "polls"]
 
     class Meta:
         """Meta definition for RawDataSource."""
