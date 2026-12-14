@@ -965,11 +965,14 @@ class Dataset(BaseModel):
             return 0.0
         return log10(self.page_views)
 
+    @cached_property
+    def _temporal_coverage_cache(self) -> dict:
+        return get_temporal_coverage(self.generate_resources)
+
     @property
     def temporal_coverage(self) -> dict:
         """Temporal coverage of all related entities"""
-        resources = self.generate_resources
-        temporal_coverage = get_temporal_coverage(resources)
+        temporal_coverage = self._temporal_coverage_cache
         if temporal_coverage["start"] and temporal_coverage["end"]:
             return f"{temporal_coverage['start']} - {temporal_coverage['end']}"
         if temporal_coverage["start"]:
@@ -978,29 +981,39 @@ class Dataset(BaseModel):
             return f"{temporal_coverage['end']}"
         return ""
 
+    @cached_property
+    def _spatial_coverage_cache(self) -> list:
+        return get_spatial_coverage(self.generate_resources)
+
     @property
     def spatial_coverage(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        resources = self.generate_resources
-        return sorted(list(get_spatial_coverage(resources)))
+        return sorted(list(self._spatial_coverage_cache))
+
+    @cached_property
+    def _spatial_coverage_name_cache(self) -> dict:
+        return {}
+
+    def _spatial_coverage_name(self, locale: str) -> list[str]:
+        cache = self._spatial_coverage_name_cache
+        if locale not in cache:
+            cache[locale] = get_spatial_coverage_name(self.generate_resources, locale=locale)
+        return cache[locale]
 
     @property
     def spatial_coverage_name_pt(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        resources = self.generate_resources
-        return sorted(list(get_spatial_coverage_name(resources, locale="pt")))
+        return sorted(list(self._spatial_coverage_name("pt")))
 
     @property
     def spatial_coverage_name_en(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        resources = self.generate_resources
-        return sorted(list(get_spatial_coverage_name(resources, locale="en")))
+        return sorted(list(self._spatial_coverage_name("en")))
 
     @property
     def spatial_coverage_name_es(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        resources = self.generate_resources
-        return sorted(list(get_spatial_coverage_name(resources, locale="es")))
+        return sorted(list(self._spatial_coverage_name("es")))
 
     @property
     def entities(self) -> list[dict]:
@@ -1549,20 +1562,33 @@ class Table(BaseModel, OrderedModel):
             return False
         return self.uncompressed_file_size > 100 * 1024 * 1024
 
+    @cached_property
+    def _full_temporal_coverage_cache(self):
+        """Computado uma vez por instância: contains_temporalcoverage_free/paid
+        e full_temporal_coverage liam cada um sua própria chamada a
+        get_full_temporal_coverage (mesmo loop pesado sobre coverages/
+        datetime_ranges, repetido 3x por request quando os 3 campos eram
+        pedidos juntos)."""
+        return get_full_temporal_coverage([self])
+
     @property
     def contains_temporalcoverage_free(self) -> bool:
-        coverage = get_full_temporal_coverage([self]) or []
+        coverage = self._full_temporal_coverage_cache or []
         return all(entry["type"] == "open" for entry in coverage)
 
     @property
     def contains_temporalcoverage_paid(self) -> bool:
-        coverage = get_full_temporal_coverage([self]) or []
+        coverage = self._full_temporal_coverage_cache or []
         return any(entry["type"] == "closed" for entry in coverage)
+
+    @cached_property
+    def _temporal_coverage_cache(self) -> dict:
+        return get_temporal_coverage([self])
 
     @property
     def temporal_coverage(self) -> dict:
         """Temporal coverage"""
-        return get_temporal_coverage([self])
+        return self._temporal_coverage_cache
 
     @property
     def temporal_coverage_from_table(self) -> dict:
@@ -1572,27 +1598,41 @@ class Table(BaseModel, OrderedModel):
     @property
     def full_temporal_coverage(self) -> dict:
         """Temporal coverage steps"""
-        return get_full_temporal_coverage([self])
+        return self._full_temporal_coverage_cache
+
+    @cached_property
+    def _spatial_coverage_cache(self) -> list:
+        return get_spatial_coverage([self])
 
     @property
     def spatial_coverage(self) -> list[str]:
         """Unique list of areas across all coverages"""
-        return sorted(list(get_spatial_coverage([self])))
+        return sorted(list(self._spatial_coverage_cache))
+
+    @cached_property
+    def _spatial_coverage_name_cache(self) -> dict:
+        return {}
+
+    def _spatial_coverage_name(self, locale: str) -> list[str]:
+        cache = self._spatial_coverage_name_cache
+        if locale not in cache:
+            cache[locale] = get_spatial_coverage_name([self], locale=locale)
+        return cache[locale]
 
     @property
     def spatial_coverage_name_pt(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        return get_spatial_coverage_name([self], locale="pt")
+        return self._spatial_coverage_name("pt")
 
     @property
     def spatial_coverage_name_en(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        return get_spatial_coverage_name([self], locale="en")
+        return self._spatial_coverage_name("en")
 
     @property
     def spatial_coverage_name_es(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        return get_spatial_coverage_name([self], locale="es")
+        return self._spatial_coverage_name("es")
 
     @property
     def last_updated_at(self):
@@ -1842,9 +1882,8 @@ class Column(BaseModel, OrderedModel):
         verbose_name_plural = "Columns"
         ordering = ["name"]
 
-    @property
-    def temporal_coverage(self) -> dict:
-        """Temporal coverage of column if exists, if not table coverage"""
+    @cached_property
+    def _temporal_coverage_cache(self) -> dict:
         temporal_coverage = get_temporal_coverage([self])
         fallback = defaultdict(lambda: None)
         if not temporal_coverage["start"] or not temporal_coverage["end"]:
@@ -1855,36 +1894,49 @@ class Column(BaseModel, OrderedModel):
         }
 
     @property
-    def spatial_coverage(self) -> list[str]:
-        """Unique list of areas across all coverages, falling back to table coverage if empty"""
+    def temporal_coverage(self) -> dict:
+        """Temporal coverage of column if exists, if not table coverage"""
+        return self._temporal_coverage_cache
+
+    @cached_property
+    def _spatial_coverage_cache(self) -> list:
         coverage = get_spatial_coverage([self])
         if not coverage:
             return get_spatial_coverage([self.table])
         return coverage
 
     @property
+    def spatial_coverage(self) -> list[str]:
+        """Unique list of areas across all coverages, falling back to table coverage if empty"""
+        return self._spatial_coverage_cache
+
+    @cached_property
+    def _spatial_coverage_name_cache(self) -> dict:
+        return {}
+
+    def _spatial_coverage_name(self, locale: str) -> list[str]:
+        cache = self._spatial_coverage_name_cache
+        if locale not in cache:
+            coverage = get_spatial_coverage_name([self], locale=locale)
+            if not coverage:
+                coverage = get_spatial_coverage_name([self.table], locale=locale)
+            cache[locale] = coverage
+        return cache[locale]
+
+    @property
     def spatial_coverage_name_pt(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        coverage = get_spatial_coverage_name([self], locale="pt")
-        if not coverage:
-            coverage = get_spatial_coverage_name([self.table], locale="pt")
-        return coverage
+        return self._spatial_coverage_name("pt")
 
     @property
     def spatial_coverage_name_en(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        coverage = get_spatial_coverage_name([self], locale="en")
-        if not coverage:
-            coverage = get_spatial_coverage_name([self.table], locale="en")
-        return coverage
+        return self._spatial_coverage_name("en")
 
     @property
     def spatial_coverage_name_es(self) -> list[str]:
         """Union spatial coverage of all related resources"""
-        coverage = get_spatial_coverage_name([self], locale="es")
-        if not coverage:
-            coverage = get_spatial_coverage_name([self.table], locale="es")
-        return coverage
+        return self._spatial_coverage_name("es")
 
     @property
     def dir_column(self):
