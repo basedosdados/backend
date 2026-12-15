@@ -1,8 +1,10 @@
 ---
 name: Sync dev with main
 on:
-  push:
+  workflow_run:
+    workflows: [Deploy (Production)]
     branches: [main]
+    types: [completed]
   workflow_dispatch: {}
 concurrency:
   group: sync-dev
@@ -11,6 +13,7 @@ jobs:
   sync:
     name: Sync dev with main
     runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: write
     steps:
