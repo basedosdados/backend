@@ -710,6 +710,104 @@ def send_chatbot_trial_ended_email(account: Account, event_context: str = None) 
         )
 
 
+# Previous statuses from which reaching `active` means the person just
+# subscribed: the checkout payment cleared or the trial was paid. Others
+# (past_due, unpaid, paused) are recoveries of an existing subscription.
+WELCOME_EMAIL_FROM_STATUSES = frozenset({"incomplete", "trialing"})
+# Stripe retries an event for up to 3 days; the key stops a duplicate email.
+WELCOME_EMAIL_DEDUP_TTL = 60 * 60 * 24 * 3
+
+WELCOME_EMAILS = {
+    True: (
+        "account/welcome_chatbot.html",
+        "Boas-vindas ao Chatbot da BD!",
+    ),
+    False: (
+        "account/welcome_bd_pro.html",
+        "Boas-vindas à BD Pro!",
+    ),
+}
+
+
+def subscription_just_became_active(event: Event) -> bool:
+    """True if the event is the moment a subscription started being paid.
+
+    That is a `customer.subscription.created` already `active`, or an update
+    from `incomplete` (checkout) or `trialing` (trial converted) to `active`.
+    Renewals and other updates of an active subscription don't count.
+    """
+    data = event.data or {}
+    if (data.get("object") or {}).get("status") != "active":
+        return False
+    if event.type == "customer.subscription.created":
+        return True
+    previous_status = (data.get("previous_attributes") or {}).get("status")
+    return previous_status in WELCOME_EMAIL_FROM_STATUSES
+
+
+def maybe_send_subscription_welcome_email(
+    wc: WebhookContext,
+    subscription: Subscription | None,
+    account: Account | None,
+) -> None:
+    """Send the product's welcome email when a subscription becomes active."""
+    if not subscription_just_became_active(wc.event):
+        return
+
+    stripe_subscription_id = (wc.event.data.get("object") or {}).get("id")
+    dedup_key = f"welcome_email:{stripe_subscription_id}"
+    if not cache.add(dedup_key, True, WELCOME_EMAIL_DEDUP_TTL):
+        logger.info(f"{wc.ctx}E-mail de boas-vindas já enviado para {stripe_subscription_id}")
+        return
+
+    is_chat = subscription_product_is_chatbot(subscription, wc.event, wc.event_context)
+    sent = send_subscription_welcome_email(
+        email=account.email if account and account.email else wc.customer_email,
+        name=account.get_full_name() if account else "",
+        is_chatbot=is_chat,
+        event_context=wc.event_context,
+    )
+    if not sent:
+        cache.delete(dedup_key)
+
+
+def send_subscription_welcome_email(
+    email: str,
+    name: str,
+    is_chatbot: bool,
+    event_context: str = None,
+) -> bool:
+    """Send the BD Pro or chatbot welcome email.
+
+    Best-effort, like the trial-ended email: errors are logged and swallowed
+    so the webhook still succeeds.
+
+    Returns:
+        `True` if the email was sent.
+    """
+    ctx = f"[{event_context}] " if event_context else ""
+    if not email:
+        return False
+    template, subject = WELCOME_EMAILS[is_chatbot]
+    product = "chatbot" if is_chatbot else "BD Pro"
+    try:
+        content = render_to_string(
+            template,
+            {
+                "name": name,
+                "domain": get_frontend_url(),
+            },
+        )
+        msg = EmailMultiAlternatives(subject, "", settings.EMAIL_HOST_USER, [email])
+        msg.attach_alternative(content, "text/html")
+        msg.send()
+        logger.info(f"{ctx}E-mail de boas-vindas do {product} enviado para {email}")
+        return True
+    except Exception as e:
+        logger.error(f"{ctx}Erro ao enviar e-mail de boas-vindas do {product} para {email}: {e}")
+        return False
+
+
 def _handle_google_group_failure(wc: WebhookContext, error: Exception) -> None:
     """Re-raise Google Group failures that a retry can fix.
 
@@ -950,6 +1048,7 @@ def handle_subscription(event: Event):
             subscription.save()
 
         apply_active_subscription_entitlements(wc, subscription, account)
+        maybe_send_subscription_welcome_email(wc, subscription, account)
     elif status == "incomplete":
         if subscription:
             logger.info(
