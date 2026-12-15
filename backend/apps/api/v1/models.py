@@ -1658,7 +1658,10 @@ class Table(BaseModel, OrderedModel):
         # perde o `_result_cache` já populado, forçando uma query nova
         # mesmo com "updates" declarado em graphql_prefetch_related.
         updates = [u.latest for u in self.updates.all() if u.latest]
-        return max(updates) if updates else None
+        # GenericScalar (o tipo que graphql_auto.py dá a toda @property) não
+        # serializa datetime — precisa virar string (mesmo motivo de
+        # DatetimeRange.since_str/until_str usarem strftime).
+        return max(updates).isoformat() if updates else None
 
     @property
     def published_by_info(self) -> list[dict]:
@@ -2210,13 +2213,16 @@ class RawDataSource(BaseModel, OrderedModel):
 
     @property
     def last_polled_at(self):
+        # GenericScalar (o tipo que graphql_auto.py dá a toda @property) não
+        # serializa datetime — precisa virar string (mesmo motivo de
+        # DatetimeRange.since_str/until_str usarem strftime).
         polls = [u.latest for u in self.polls.all() if u.latest]
-        return max(polls) if polls else None
+        return max(polls).isoformat() if polls else None
 
     @property
     def last_updated_at(self):
         updates = [u.latest for u in self.updates.all() if u.latest]
-        return max(updates) if updates else None
+        return max(updates).isoformat() if updates else None
 
 
 class InformationRequest(BaseModel, OrderedModel):
