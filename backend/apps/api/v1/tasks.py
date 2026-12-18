@@ -6,7 +6,7 @@ from django.core.management import call_command
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud.bigquery import Table as GBQTable
 from huey import crontab
-from huey.contrib.djhuey import db_periodic_task
+from huey.contrib.djhuey import db_periodic_task, db_task
 from loguru import logger
 from pandas import read_gbq
 from requests import get
@@ -133,7 +133,11 @@ def update_table_metadata_task(table_pks: list[str] = None):
     messenger.send()
 
 
-@db_periodic_task(crontab(day_of_week="1-5", hour="7", minute="0"))
+# Agendamento desativado: o export diário do GA4 pro BigQuery ainda não está
+# pronto às 07:00 UTC, então a tabela events_<ontem> não existe e a task falha
+# com NotFound quase todo dia (issue #1184). Segue disponível para execução
+# manual (ex.: action do admin).
+@db_task()
 @production_task
 def update_page_views_task(backfill: bool = False):
     if backfill:
