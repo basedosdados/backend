@@ -133,7 +133,6 @@ def update_table_metadata_task(table_pks: list[str] = None):
     messenger.send()
 
 
-@db_periodic_task(crontab(day_of_week="1-5", hour="7", minute="0"))
 @production_task
 def update_page_views_task(backfill: bool = False):
     if backfill:
